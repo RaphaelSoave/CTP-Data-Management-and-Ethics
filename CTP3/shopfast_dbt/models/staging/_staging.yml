@@ -1,0 +1,165 @@
+version: 2
+
+# CTP 3 - Exercise 1: document and govern the staging models.
+# For each model: description, meta (owner, steward, domain, tier); for each column: description,
+# and for personal data: tags: ['pii'] + meta: {classification: confidential|restricted}.
+
+models:
+  - name: stg_customers
+    description: "One row per customer account, cleaned from raw.customers (exact duplicate rows removed, ISO country codes, ISO dates)."
+    meta:
+      owner: "Head of Sales"
+      steward: "Analytics Engineer"
+      custodian: "Data Platform Engineer"
+      domain: customer
+      tier: gold
+    columns:
+      - name: customer_id
+        description: "Technical identifier of the customer account. One person may have several accounts (see duplicates)."
+        data_tests: [unique, not_null]
+      - name: email
+        description: "Login email, trimmed and lower-cased."
+        tags: ['pii']
+        meta: {classification: confidential}
+      # TODO: document first_name, last_name, phone, birth_date, city, country_code, signup_date,
+      #       has_marketing_consent, loyalty_tier  (description + pii tag/classification where needed)
+      # TODO: add a test: accepted_values on country_code (FR, DE, ES, BE) and on loyalty_tier
+      - name: first_name
+        description: "Customer first name, converted to Proper Case (e.g. 'jEAN' -> 'Jean')."
+        tags: ['pii']
+        meta: {classification: confidential}
+      - name: last_name
+        description: "Customer last name, converted to Proper Case."
+        tags: ['pii']
+        meta: {classification: confidential}
+      - name: phone
+        description: "Phone number exactly as entered by the customer - NOT normalised (mixed formats, e.g. '+33 6 12 34 56 78', '06 12 34 56 78', '+32612345678')."
+        tags: ['pii']
+        meta: {classification: confidential}
+      - name: birth_date
+        description: "Customer date of birth (DATE). Parsed from 4 source formats (YYYY-MM-DD, DD/MM/YYYY, MM-DD-YYYY, YYYY/MM/DD); NULL if unparseable. Known outliers in source (years 1899 and 2031). Restricted: combined with location it can re-identify a person."
+        tags: ['pii']
+        meta: {classification: restricted}
+      - name: city
+        description: "City of the customer's address, as entered (not standardised). Quasi-identifier: confidential because staging does not hold the full postal address."
+        tags: ['pii']
+        meta: {classification: confidential}
+      - name: country_code
+        description: "Customer country as ISO 3166-1 alpha-2 code (FR, DE, ES, BE), mapped from the various spellings in source (e.g. 'France', 'FRA', 'Allemagne'). NULL when the country is missing or not recognised."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['FR', 'DE', 'ES', 'BE']
+      - name: signup_date
+        description: "Date the customer account was created (DATE), parsed from 4 source formats; NULL if unparseable."
+      - name: has_marketing_consent
+        description: "TRUE only if the customer explicitly opted in to marketing (source value 'true'). Any other or missing value = FALSE (no consent). GDPR: never send marketing to FALSE."
+      - name: loyalty_tier
+        description: "Loyalty programme level, lower-cased: bronze < silver < gold < platinum (source typo 'Platinium' fixed)."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['bronze', 'silver', 'gold', 'platinum']
+
+  - name: stg_orders
+    description: "One row per order placed on ShopFast (order header), with its status, sales channel and total amount in euros. Duplicate order_ids removed (first occurrence kept)."
+    # TODO: meta owner / steward / domain / tier
+    meta:
+      owner: "Head of Sales"
+      steward: "Analytics Engineer"
+      custodian: "Data Platform Engineer"
+      domain: sales
+      tier: gold
+    columns:
+      - name: order_id
+        description: "Unique identifier of the order."
+        data_tests: [unique, not_null]
+      # TODO: document customer_id, order_date, status, channel, shipping_country, total_amount_eur
+      - name: customer_id
+        description: "Customer account that placed the order (FK to stg_customers.customer_id). Pseudonymous key: not personal on its own, but links the order to personal data in stg_customers. About 14 orders reference an unknown customer (source issue)."
+      - name: order_date
+        description: "Date the order was placed (DATE, YYYY-MM-DD). NULL for 11 orders with a missing/invalid date in source; a few dates are in the future (2027) - source issue."
+      - name: status
+        description: "Order lifecycle status, lower-cased and harmonised ('canceled' -> 'cancelled'): pending, shipped, delivered, returned, cancelled."
+        # TODO: test accepted_values on status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['pending', 'shipped', 'delivered', 'returned', 'cancelled']
+      - name: channel
+        description: "Sales channel where the order was placed: web, mobile_app or marketplace."
+      - name: shipping_country
+        description: "Delivery country as ISO 3166-1 alpha-2 code (FR, DE, ES, BE)."
+      - name: total_amount_eur
+        description: "Total order amount in EUROS, VAT included, 2 decimals (e.g. 120.00 = 120 EUR). A few amounts are <= 0 in source (data issue, not refunds)."
+
+  - name: stg_order_items
+    description: "One row per product line of an order."
+    meta:
+      owner: "Head of Sales"
+      steward: "Analytics Engineer"
+      custodian: "Data Platform Engineer"
+      domain: sales
+      tier: silver
+    columns:
+      - name: order_item_id
+        description: "Unique identifier of the order line."
+      - name: order_id
+        description: "Order this line belongs to (FK to stg_orders.order_id)."
+      - name: product_id
+        description: "Product sold on this line (FK to stg_products.product_id). 4 lines reference unknown product 999 in source."
+      - name: quantity
+        description: "Number of units of the product on this line. Should be >= 1; a few values <= 0 exist in source."
+      - name: unit_price_eur
+        description: "Price of ONE unit actually charged on this line, in EUROS, VAT included, 2 decimals. Line amount = quantity x unit_price_eur."
+  - name: stg_payments
+    description: "One row per payment event from the payment provider (captured or refunded)."
+    # TODO: what is the UNIT of amount? Document it - this is the cents incident!
+    meta:
+      owner: "Head of Finance"
+      steward: "Finance data steward"
+      custodian: "Data Platform Engineer"
+      domain: finance
+      tier: gold
+    columns:
+      - name: payment_id
+        description: "Unique identifier of the payment event."
+      - name: order_id
+        description: "Order paid or refunded by this event (FK to stg_orders.order_id)."
+      - name: payment_date
+        description: "Date the payment was captured or refunded by the provider (DATE, YYYY-MM-DD)."
+      - name: method
+        description: "Payment method: card, paypal, bank_transfer or apple_pay."
+      - name: amount
+        description: "Payment amount in EUROS with 2 decimals - NOT cents (e.g. 217.38 = 217.38 EUR, never 21738). Always positive: a refund is a positive amount with payment_status = 'refunded'. Any change of unit must be approved by the owner (Head of Finance) before release."
+      - name: currency
+        description: "ISO 4217 currency code of the amount. Always 'EUR' today."
+      - name: card_last4
+        description: "Last 4 digits of the payment card (text, keeps leading zeros). Missing for ~40% of payments, whatever the method - do not assume NULL means 'not a card'."
+        tags: ['pii']
+        meta: {classification: confidential}
+      - name: payment_status
+        description: "Type of payment event: captured (money received) or refunded (money returned to the customer)."
+  - name: stg_products
+    description: "Product catalogue with list prices."
+    meta:
+      owner: "Head of Merchandising"
+      steward: "Product data steward"
+      custodian: "Data Platform Engineer"
+      domain: product
+      tier: silver
+    columns:
+      - name: product_id
+        description: "Unique identifier of the product."
+      - name: sku
+        description: "Stock Keeping Unit, the product reference used by warehouse and suppliers. One SKU is duplicated in source."
+      - name: product_name
+        description: "Commercial name of the product, as displayed on the shop."
+      - name: category
+        description: "Product category in Proper Case: Beauty, Books, Electronics, Fashion, Home, Sports."
+      - name: list_price_eur
+        description: "Catalogue (list) price in EUROS, VAT included, 2 decimals. NULL if missing in source; 1 negative price in source (data issue). May differ from the price actually paid (see stg_order_items.unit_price_eur)."
+      - name: supplier
+        description: "Name of the company supplying the product (a business, not a person)."
+      - name: is_active
+        description: "TRUE if the product is currently sold (source flag 'Y'), FALSE otherwise."
